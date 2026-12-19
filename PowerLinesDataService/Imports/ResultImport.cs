@@ -57,7 +57,7 @@ public class ResultImport(string source, IFile file, IConnection connection, str
 
             firstSeason++;
         }
-        Console.WriteLine($"Results import summary: imported={importedSources}, unavailable={unavailableSources.Count}, failed={failedSources.Count}");
+        Console.WriteLine($"Results publication summary: published sources={importedSources}, unavailable={unavailableSources.Count}, failed={failedSources.Count}");
         if (failedSources.Count > 0) throw new InvalidOperationException("Failed source imports: " + string.Join(", ", failedSources));
         Console.WriteLine("Import complete");
     }

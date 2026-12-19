@@ -89,9 +89,25 @@ public class ImportTests
     }
 
     [Test]
-    public void Duplicate_completed_match_is_rejected_before_publishing()
+    public async Task Identical_rows_publish_once_per_run_and_completed_counts_exclude_rejections()
     {
-        using var sources = new LocalSources(new() { ["E0.csv"] = (200, ValidCsv + "E0,01/08/2026,A,B,1,0,H\n") });
+        using var sources = new LocalSources(new() { ["E0.csv"] = (200, ValidCsv + "E0,01/08/2026,A,B,1,0,H\nE0,invalid,A,B,1,0,H\n") });
+        var path = Path.GetTempFileName();
+        var import = new RecordingImport(sources.Url, path);
+        try
+        {
+            await import.Load(["--results"]);
+            await import.Load(["--results"]);
+            Assert.That(import.Results.Messages.Count, Is.EqualTo(2));
+            Assert.That(import.Statuses.Messages.Cast<ImportStatus>().Select(x => x.RowCount), Is.EqualTo(new[] { 1, 1 }));
+        }
+        finally { System.IO.File.Delete(path); }
+    }
+
+    [Test]
+    public void Conflicting_completed_match_is_rejected_before_publishing()
+    {
+        using var sources = new LocalSources(new() { ["E0.csv"] = (200, ValidCsv + "E0,01/08/2026,A,B,2,0,H\n") });
         var path = Path.GetTempFileName();
         var import = new RecordingImport(sources.Url, path);
         try
@@ -99,6 +115,34 @@ public class ImportTests
             Assert.ThrowsAsync<InvalidOperationException>(() => import.Load(["--results"]));
             Assert.That(import.Results.Messages, Is.Empty);
             Assert.That(import.Statuses.Messages, Is.Empty);
+        }
+        finally { System.IO.File.Delete(path); }
+    }
+
+    [TestCase("01/08/2026", "2.2", true)]
+    [TestCase("01/08/2026", "2.3", false)]
+    [TestCase("02/08/2026", "2.2", false)]
+    public void Fixture_duplicates_compare_kickoff_and_secondary_prices(string date, string price, bool identical)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            System.IO.File.WriteAllText(path, "Div,Date,Time,HomeTeam,AwayTeam,MaxH,MaxD,MaxA\n" +
+                "E2,01/08/2026,15:00,A,B,2.2,3,4\n" + $"E2,{date},15:00,A,B,{price},3,4\n");
+            var import = new RecordingImport("test", path);
+            var rows = new FixtureReader().ReadToList(path);
+            if (identical)
+            {
+                import.PublishRows(rows);
+                Assert.That(import.Results.Messages.Count, Is.EqualTo(1));
+                Assert.That(import.Statuses.Messages.Cast<ImportStatus>().Single().RowCount, Is.EqualTo(1));
+            }
+            else
+            {
+                Assert.That(() => import.PublishRows(rows), Throws.InvalidOperationException.With.Message.Contains("A v B"));
+                Assert.That(import.Results.Messages, Is.Empty);
+                Assert.That(import.Statuses.Messages, Is.Empty);
+            }
         }
         finally { System.IO.File.Delete(path); }
     }
@@ -117,6 +161,7 @@ public class ImportTests
     sealed class RecordingImport(string source, string path) : ResultImport(source,
         new PowerLinesDataService.Common.File(path, new ResultReader()), null, "results")
     {
+        public void PublishRows(IList<object> rows) => SendSource(rows, "fixtures.csv");
         public RecordingSender Results => (RecordingSender)sender;
         public RecordingSender Statuses { get; } = new();
         public int StatusSenderCreations { get; private set; }

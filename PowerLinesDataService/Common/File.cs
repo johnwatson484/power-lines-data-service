@@ -2,6 +2,7 @@ namespace PowerLinesDataService.Common;
 
 public class File(string filepath, IReader reader) : IFile
 {
+    public int RejectedRows => reader.Diagnostics.Count;
     public string Filepath { get; } = filepath;
 
     protected IReader reader = reader;

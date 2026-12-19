@@ -1,3 +1,4 @@
+using Newtonsoft.Json.Linq;
 using PowerLinesDataService.Common;
 using PowerLinesDataService.Models;
 using PowerLinesMessaging;
@@ -83,18 +84,39 @@ public abstract class Import
 
     protected void SendSource(IList<object> items, string url)
     {
-        foreach (var item in items.OfType<SourceRecord>()) SourceIdentity.Attach(item, url);
-        var ambiguous = items.OfType<SourceRecord>().GroupBy(x => x.SourceMatchId).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
-        if (ambiguous.Count > 0) throw new InvalidOperationException("Ambiguous repeated seasonal pairings; resolve source identity before import: " + string.Join(",", ambiguous));
-        SendToQueue(items);
+        var unique = new Dictionary<string, SourceRecord>();
+        var conflicts = new List<string>();
+        foreach (var item in items.Cast<SourceRecord>())
+        {
+            SourceIdentity.Attach(item, url);
+            if (unique.TryAdd(item.SourceMatchId, item)) continue;
+            var first = unique[item.SourceMatchId];
+            // Compare the entire outgoing record, including every price family and provenance.
+            if (!JToken.DeepEquals(JToken.FromObject(first), JToken.FromObject(item)))
+                conflicts.Add($"{Describe(first)} vs {Describe(item)} (source ID {item.SourceMatchId})");
+        }
+
+        var sourceRows = items.Count + file.RejectedRows;
+        if (conflicts.Count > 0)
+            throw new InvalidOperationException($"Conflicting matches in {url}: {string.Join("; ", conflicts)}. Source rows={sourceRows}, rejected={sourceRows}, published=0");
+
+        var records = unique.Values.Cast<object>().ToList();
+        SendToQueue(records);
         statusSender ??= CreateStatusSender();
-        foreach (var group in items.OfType<SourceRecord>().GroupBy(x => new { x.SourceSeason, x.SourceFileHash, Division = x is Result result ? result.Division : ((Fixture)x).Division }))
+        foreach (var group in unique.Values.GroupBy(x => new { x.SourceSeason, x.SourceFileHash, Division = x is Result result ? result.Division : ((Fixture)x).Division }))
         {
             var division = group.Key.Division;
             statusSender.SendMessage(new ImportStatus { SourceUrl = url, Division = division, SourceSeason = group.Key.SourceSeason, SourceFileHash = group.Key.SourceFileHash, RowCount = group.Count(), CompletedAt = DateTime.UtcNow });
         }
-        Console.WriteLine($"Successful import {DateTime.UtcNow:O}: {url}, rows={items.Count}");
+        Console.WriteLine($"Published {DateTime.UtcNow:O}: {url}, source rows={sourceRows}, duplicates={items.Count - records.Count}, rejected={file.RejectedRows}, published={records.Count}");
     }
+
+    static string Describe(SourceRecord item) => item switch
+    {
+        Result r => $"{r.Division} {r.Date:yyyy-MM-dd} {r.HomeTeam} v {r.AwayTeam} {r.FullTimeHomeGoals}-{r.FullTimeAwayGoals}",
+        Fixture f => $"{f.Division} {f.Date:yyyy-MM-dd HH:mm} {f.HomeTeam} v {f.AwayTeam}",
+        _ => throw new ArgumentException("Unsupported source record")
+    };
 
     public virtual void SendToQueue(IList<object> items)
     {
